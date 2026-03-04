@@ -101,7 +101,7 @@ export default function App() {
           });
         }
       } else {
-        // Video Generation with Replicate
+        // Video Generation with Replicate (Polling)
         const videoPrompt = constructPrompt(options, "Cinematic Motion Showcase");
         const response = await fetch('/api/generate-video', {
           method: 'POST',
@@ -115,11 +115,11 @@ export default function App() {
 
         if (!response.ok) {
           const data = await response.json();
-          throw new Error(data.error || 'Failed to generate video');
+          throw new Error(data.error || 'Failed to start video generation');
         }
 
-        const blob = await response.blob();
-        const url = URL.createObjectURL(blob);
+        const { id } = await response.json();
+        const url = await pollForVideo(id);
         setVideoUrls({ 0: url });
         
         confetti({
@@ -156,6 +156,43 @@ export default function App() {
     setOptions(prev => ({ ...prev, [key]: value }));
   };
 
+  const pollForVideo = async (predictionId: string): Promise<string> => {
+    const maxAttempts = 60; // 5 minutes with 5s delay
+    const delay = 5000;
+
+    for (let i = 0; i < maxAttempts; i++) {
+      const response = await fetch(`/api/check-video/${predictionId}`, {
+        headers: {
+          'x-replicate-token': replicateToken || ''
+        }
+      });
+      
+      if (!response.ok) {
+        const data = await response.json();
+        throw new Error(data.error || 'Failed to check video status');
+      }
+
+      const data = await response.json();
+
+      if (data.status === 'succeeded') {
+        // Proxy the download to avoid CORS
+        const proxyResponse = await fetch(`/api/proxy-video?url=${encodeURIComponent(data.videoUrl)}`);
+        if (!proxyResponse.ok) throw new Error('Failed to download video from proxy');
+        const blob = await proxyResponse.blob();
+        return URL.createObjectURL(blob);
+      }
+
+      if (data.status === 'failed') {
+        throw new Error(data.error || 'Video generation failed');
+      }
+
+      // Wait before next poll
+      await new Promise(resolve => setTimeout(resolve, delay));
+    }
+
+    throw new Error('Video generation timed out');
+  };
+
   const handleCreateVideo = async (index: number, imageUrl: string, angle: string) => {
     setGeneratingVideoId(index);
     setError(null);
@@ -173,11 +210,11 @@ export default function App() {
 
       if (!response.ok) {
         const data = await response.json();
-        throw new Error(data.error || 'Failed to generate video');
+        throw new Error(data.error || 'Failed to start video generation');
       }
 
-      const blob = await response.blob();
-      const url = URL.createObjectURL(blob);
+      const { id } = await response.json();
+      const url = await pollForVideo(id);
       setVideoUrls(prev => ({ ...prev, [index]: url }));
       
       confetti({
